@@ -429,6 +429,7 @@
         setStatus("Choose a time slot.");
         return;
       }
+      setStatus("Saving slot override...");
       try {
         await apiFetch("/api/admin/availability", { method: "POST", body: JSON.stringify(payload) });
         e.currentTarget.reset();
