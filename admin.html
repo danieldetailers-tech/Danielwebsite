@@ -108,8 +108,11 @@
             <form id="admin-override-form" class="form">
               <div class="form-grid admin-grid-3">
                 <label class="field">
-                  <span class="field-label">Time (24h HH:MM)</span>
-                  <input name="time" type="time" step="60" required />
+                  <span class="field-label">Time slot</span>
+                  <select id="admin-override-time" name="time" required disabled>
+                    <option value="" selected disabled>Select a time</option>
+                  </select>
+                  <span id="admin-override-time-hint" class="field-hint">Load schedule to see available slots for this day.</span>
                 </label>
                 <label class="field">
                   <span class="field-label">Mode</span>
@@ -141,6 +144,7 @@
       </section>
     </main>
 
+    <script src="./scheduling-slots.js"></script>
     <script src="./admin.js"></script>
   </body>
 </html>

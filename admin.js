@@ -86,6 +86,115 @@
     return `${m[2]}-${m[3]}-${m[1]}`;
   }
 
+  let lastScheduleData = null;
+
+  function slotStatusLabel(time, scheduleData) {
+    const booked = new Set(
+      (scheduleData?.reservations || []).map((r) => normalizeTimeHHMM(r.time)).filter(Boolean),
+    );
+    const blocked = new Set(
+      (scheduleData?.overrides || [])
+        .filter((o) => !o.isAvailable)
+        .map((o) => normalizeTimeHHMM(o.time))
+        .filter(Boolean),
+    );
+    const forcedOpen = new Set(
+      (scheduleData?.overrides || [])
+        .filter((o) => o.isAvailable)
+        .map((o) => normalizeTimeHHMM(o.time))
+        .filter(Boolean),
+    );
+    if (booked.has(time)) return "booked";
+    if (blocked.has(time)) return "blocked";
+    if (forcedOpen.has(time)) return "forced open";
+    return "available";
+  }
+
+  function syncOverrideTimeSelect() {
+    const select = $("#admin-override-time");
+    const hint = $("#admin-override-time-hint");
+    const modeSelect = $("#admin-override-form select[name='mode']");
+    if (!select) return;
+
+    const date = $("#admin-date").value;
+    const mode = String(modeSelect?.value || "block");
+    const scheduling = window.DDScheduling;
+    const prev = select.value;
+
+    select.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select a time";
+    placeholder.disabled = true;
+    placeholder.selected = true;
+    select.appendChild(placeholder);
+
+    if (!date) {
+      select.disabled = true;
+      if (hint) hint.textContent = "Pick a service date first.";
+      return;
+    }
+
+    if (!scheduling) {
+      select.disabled = true;
+      if (hint) hint.textContent = "Scheduling rules failed to load.";
+      return;
+    }
+
+    const ruleSlots = scheduling.getAllowedAppointmentSlotsForISODate(date);
+    if (ruleSlots == null) {
+      select.disabled = true;
+      if (hint) hint.textContent = "Choose a valid service date.";
+      return;
+    }
+
+    if (ruleSlots.length === 0) {
+      select.disabled = true;
+      if (hint) hint.textContent = "No scheduled appointment slots on this date.";
+      return;
+    }
+
+    const visibleSlots = scheduling.getCustomerVisibleSlots(date, lastScheduleData);
+    let options;
+    if (mode === "open") {
+      const visible = new Set(visibleSlots);
+      options = ruleSlots.filter((t) => !visible.has(t));
+      if (options.length === 0) {
+        options = ruleSlots.filter((t) => slotStatusLabel(t, lastScheduleData) === "blocked");
+      }
+    } else {
+      options = visibleSlots.length > 0 ? visibleSlots : ruleSlots;
+    }
+
+    if (options.length === 0) {
+      select.disabled = true;
+      if (hint) {
+        hint.textContent =
+          mode === "open"
+            ? "All scheduled slots are already open for customers on this date."
+            : "No available slots left to block on this date.";
+      }
+      return;
+    }
+
+    for (const time of options) {
+      const opt = document.createElement("option");
+      opt.value = time;
+      const status = slotStatusLabel(time, lastScheduleData);
+      opt.textContent = `${scheduling.formatTimeSlotLabel(time)} (${status})`;
+      select.appendChild(opt);
+    }
+
+    select.disabled = false;
+    if (prev && options.includes(prev)) select.value = prev;
+    if (hint) {
+      hint.textContent =
+        mode === "open"
+          ? "Choose a scheduled slot to force open for customers."
+          : "Choose a currently available slot to block.";
+    }
+  }
+
   function renderAppointments(items) {
     const list = $("#admin-appointments-list");
     list.innerHTML = "";
@@ -199,10 +308,14 @@
     setStatus("Loading schedule...");
     try {
       const data = await apiFetch(`/api/admin/appointments?date=${encodeURIComponent(date)}`);
+      lastScheduleData = data;
       renderAppointments(data.reservations || []);
       renderOverrides(data.overrides || []);
+      syncOverrideTimeSelect();
       setStatus(`Loaded service day ${date}.`);
     } catch (err) {
+      lastScheduleData = null;
+      syncOverrideTimeSelect();
       if (err.status === 401) {
         setToken("");
         dashboardVisible(false);
@@ -235,6 +348,13 @@
 
   function wireAdminActions() {
     $("#admin-refresh-btn").addEventListener("click", loadSchedule);
+    $("#admin-date").addEventListener("change", () => {
+      lastScheduleData = null;
+      syncOverrideTimeSelect();
+      if (getToken()) loadSchedule();
+    });
+    const overrideMode = $("#admin-override-form select[name='mode']");
+    if (overrideMode) overrideMode.addEventListener("change", syncOverrideTimeSelect);
     const refreshReviewsBtn = $("#admin-reviews-refresh-btn");
     if (refreshReviewsBtn) refreshReviewsBtn.addEventListener("click", loadReviews);
     $("#admin-logout-btn").addEventListener("click", () => {
@@ -306,10 +426,9 @@
         note: String(fd.get("note") || ""),
       };
       if (!payload.time) {
-        setStatus("Enter a valid time (HH:MM).");
+        setStatus("Choose a time slot.");
         return;
       }
-      setStatus("Saving slot override...");
       try {
         await apiFetch("/api/admin/availability", { method: "POST", body: JSON.stringify(payload) });
         e.currentTarget.reset();
@@ -364,6 +483,7 @@
     $("#admin-date").value = todayISO();
     wireLogin();
     wireAdminActions();
+    syncOverrideTimeSelect();
     if (getToken()) {
       dashboardVisible(true);
       loadSchedule();

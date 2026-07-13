@@ -2,6 +2,12 @@
 // The backend endpoints it calls (e.g. /api/reviews) are implemented separately.
 {
   const $ = (sel) => document.querySelector(sel);
+  const {
+    isAppointmentDateBlocked,
+    getAllowedAppointmentSlotsForISODate,
+    formatTimeSlotLabel,
+    mergeSlotsWithForceOpen,
+  } = window.DDScheduling;
 
 function setActiveTab(tabName) {
   document.querySelectorAll(".tab-button").forEach((btn) => {
@@ -53,17 +59,6 @@ const APPOINTMENT_WINDOWS = [
   { start: "2026-06-08", end: "2026-07-30" },
   { start: "2027-05-25", end: "2028-08-15" },
 ];
-
-// Specific dates with no appointments (ISO YYYY-MM-DD).
-const APPOINTMENT_BLOCKED_DATES = new Set([
-  "2026-07-22",
-  "2026-07-23",
-  "2026-07-29",
-]);
-
-function isAppointmentDateBlocked(iso) {
-  return APPOINTMENT_BLOCKED_DATES.has(String(iso || "").trim());
-}
 
 // --- Automatic email sending (EmailJS) ---
 // To enable: create an EmailJS account and fill in these three values.
@@ -182,10 +177,6 @@ function confirmationTextPopupMessage() {
   );
 }
 
-/** Mon–Fri: 1:00 PM–8:00 PM. Sat–Sun: 10:00 AM–6:00 PM (local date). */
-const WEEKDAY_TIME = { min: "13:00", max: "20:00" };
-const WEEKEND_TIME = { min: "10:00", max: "18:00" };
-
 // Detail jobs typically take 2–4 hours. Use a conservative 4-hour block to prevent overlaps.
 const APPOINTMENT_BLOCK_MINUTES = 60 * 4;
 
@@ -193,42 +184,6 @@ function parseISODateLocal(iso) {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(y, m - 1, d);
-}
-
-function getTimeWindowForISODate(iso) {
-  const dt = parseISODateLocal(iso);
-  if (!dt || Number.isNaN(dt.getTime())) return null;
-  const dow = dt.getDay();
-  const isWeekend = dow === 0 || dow === 6;
-  return isWeekend ? WEEKEND_TIME : WEEKDAY_TIME;
-}
-
-// NOTE: Update the available booking times here (Sun=0 ... Sat=6).
-function getAllowedAppointmentSlotsForISODate(iso) {
-  if (isAppointmentDateBlocked(iso)) return [];
-
-  const dt = parseISODateLocal(iso);
-  if (!dt || Number.isNaN(dt.getTime())) return null;
-  const dow = dt.getDay(); // 0 Sun .. 6 Sat
-
-  // Block off Monday (1) and Tuesday (2) entirely.
-  if (dow === 1 || dow === 2) return [];
-
-  // Wednesday (3): 6:00 PM only. Thursday (4) and Friday (5): 8:00 AM and 1:00 PM.
-  if (dow === 3) return ["18:00"];
-  if (dow === 4) return ["08:00", "13:00"];
-  if (dow === 5) return ["08:00", "13:00"];
-
-  // Sunday: no appointments.
-  if (dow === 0) return [];
-
-  // Saturday: only 10:00 AM, 2:30 PM, 6:00 PM.
-  if (dow === 6) return ["10:00", "14:30", "18:00"];
-
-  // Fallback (shouldn't happen): use window-based slots.
-  const win = getTimeWindowForISODate(iso);
-  if (!win) return null;
-  return buildQuarterHourSlotStrings(win.min, win.max);
 }
 
 function timeStringToMinutes(t) {
@@ -250,27 +205,6 @@ function isTimeWithinWindow(timeVal, window) {
 function isQuarterHourTime(hhmm) {
   const mins = timeStringToMinutes(hhmm);
   return mins != null && mins % 15 === 0;
-}
-
-/** Every 15 minutes from min to max inclusive (expects "HH:MM" on quarter hours). */
-function buildQuarterHourSlotStrings(minStr, maxStr) {
-  const lo = timeStringToMinutes(minStr);
-  const hi = timeStringToMinutes(maxStr);
-  if (lo == null || hi == null || lo > hi) return [];
-  const out = [];
-  for (let m = lo; m <= hi; m += 15) {
-    const hh = Math.floor(m / 60);
-    const mm = m % 60;
-    out.push(`${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`);
-  }
-  return out;
-}
-
-function formatTimeSlotLabel(hhmm) {
-  const [h, m] = String(hhmm).split(":").map(Number);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return String(hhmm);
-  const d = new Date(2000, 0, 1, h, m, 0, 0);
-  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
 function resetAppointmentTimeSelect(select) {
@@ -325,14 +259,6 @@ async function fetchAppointmentAvailabilityFromServer(isoDate) {
   } catch {
     return null;
   }
-}
-
-function mergeSlotsWithForceOpen(baseSlots, forceOpenTimes) {
-  const merged = new Set(Array.isArray(baseSlots) ? baseSlots : []);
-  for (const t of forceOpenTimes || []) {
-    if (t) merged.add(t);
-  }
-  return [...merged].sort();
 }
 
 async function reserveAppointmentSlotOnServer({ isoDate, time, record }) {
