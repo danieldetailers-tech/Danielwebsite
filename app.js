@@ -54,6 +54,17 @@ const APPOINTMENT_WINDOWS = [
   { start: "2027-05-25", end: "2028-08-15" },
 ];
 
+// Specific dates with no appointments (ISO YYYY-MM-DD).
+const APPOINTMENT_BLOCKED_DATES = new Set([
+  "2026-07-22",
+  "2026-07-23",
+  "2026-07-29",
+]);
+
+function isAppointmentDateBlocked(iso) {
+  return APPOINTMENT_BLOCKED_DATES.has(String(iso || "").trim());
+}
+
 // --- Automatic email sending (EmailJS) ---
 // To enable: create an EmailJS account and fill in these three values.
 // - EMAILJS_PUBLIC_KEY: Account public key
@@ -194,6 +205,8 @@ function getTimeWindowForISODate(iso) {
 
 // NOTE: Update the available booking times here (Sun=0 ... Sat=6).
 function getAllowedAppointmentSlotsForISODate(iso) {
+  if (isAppointmentDateBlocked(iso)) return [];
+
   const dt = parseISODateLocal(iso);
   if (!dt || Number.isNaN(dt.getTime())) return null;
   const dow = dt.getDay(); // 0 Sun .. 6 Sat
@@ -543,6 +556,13 @@ async function syncAppointmentTimeWindow() {
     return;
   }
 
+  if (isAppointmentDateBlocked(iso)) {
+    resetAppointmentTimeSelect(timeInput);
+    timeInput.disabled = true;
+    if (hint) hint.textContent = "No appointments available on that date. Please choose another day.";
+    return;
+  }
+
   const slots = getAllowedAppointmentSlotsForISODate(iso);
   if (slots == null) {
     resetAppointmentTimeSelect(timeInput);
@@ -628,6 +648,7 @@ function initAppointmentDatePicker() {
         const iso = localDateToISO(d);
         if (!iso) return true;
         if (!isISODateWithinAnyWindow(iso)) return true;
+        if (isAppointmentDateBlocked(iso)) return true;
         const slots = getAllowedAppointmentSlotsForISODate(iso);
         return Array.isArray(slots) && slots.length === 0;
       },
@@ -783,6 +804,11 @@ function wireSchedulingForm() {
         return;
       }
       if (!isISODateWithinAnyWindow(dateInput.value)) {
+        status.textContent = "No appointments are available on that date. Please choose another day.";
+        dateInput.focus();
+        return;
+      }
+      if (isAppointmentDateBlocked(dateInput.value)) {
         status.textContent = "No appointments are available on that date. Please choose another day.";
         dateInput.focus();
         return;
