@@ -305,6 +305,11 @@ function apiUrl(path) {
 }
 
 async function fetchBookedTimesFromServer(isoDate) {
+  const availability = await fetchAppointmentAvailabilityFromServer(isoDate);
+  return availability ? availability.bookedTimes : null;
+}
+
+async function fetchAppointmentAvailabilityFromServer(isoDate) {
   if (!isoDate) return null;
   try {
     const res = await fetch(`${apiUrl("/api/appointments/booked")}?date=${encodeURIComponent(isoDate)}`, {
@@ -312,11 +317,22 @@ async function fetchBookedTimesFromServer(isoDate) {
     });
     if (!res.ok) return null;
     const data = await res.json();
-    const times = data && Array.isArray(data.bookedTimes) ? data.bookedTimes : null;
-    return times;
+    if (!data || !Array.isArray(data.bookedTimes)) return null;
+    return {
+      bookedTimes: data.bookedTimes,
+      forceOpenTimes: Array.isArray(data.forceOpenTimes) ? data.forceOpenTimes : [],
+    };
   } catch {
     return null;
   }
+}
+
+function mergeSlotsWithForceOpen(baseSlots, forceOpenTimes) {
+  const merged = new Set(Array.isArray(baseSlots) ? baseSlots : []);
+  for (const t of forceOpenTimes || []) {
+    if (t) merged.add(t);
+  }
+  return [...merged].sort();
 }
 
 async function reserveAppointmentSlotOnServer({ isoDate, time, record }) {
@@ -571,9 +587,14 @@ async function syncAppointmentTimeWindow() {
     return;
   }
 
+  const availability = (await fetchAppointmentAvailabilityFromServer(iso)) || {
+    bookedTimes: [],
+    forceOpenTimes: [],
+  };
+  const effectiveSlots = mergeSlotsWithForceOpen(slots, availability.forceOpenTimes);
+
   // Pull booked times from the server so the slot disappears on all devices.
-  const serverBookedTimes = (await fetchBookedTimesFromServer(iso)) || [];
-  const serverBooked = new Set(serverBookedTimes);
+  const serverBooked = new Set(availability.bookedTimes);
 
   const prev = timeInput.value;
   timeInput.innerHTML = "";
@@ -582,7 +603,7 @@ async function syncAppointmentTimeWindow() {
   ph.textContent = "Select a time";
   ph.disabled = true;
   timeInput.appendChild(ph);
-  for (const t of slots) {
+  for (const t of effectiveSlots) {
     if (serverBooked.has(t)) continue;
     if (isSlotBlockedByExistingAppointments(iso, t)) continue;
     const opt = document.createElement("option");
@@ -590,10 +611,10 @@ async function syncAppointmentTimeWindow() {
     opt.textContent = formatTimeSlotLabel(t);
     timeInput.appendChild(opt);
   }
-  timeInput.disabled = slots.length === 0;
+  timeInput.disabled = effectiveSlots.length === 0;
   if (
     prev &&
-    slots.includes(prev) &&
+    effectiveSlots.includes(prev) &&
     !serverBooked.has(prev) &&
     !isSlotBlockedByExistingAppointments(iso, prev)
   ) {
@@ -813,14 +834,20 @@ function wireSchedulingForm() {
         dateInput.focus();
         return;
       }
-      const allowedSlots = getAllowedAppointmentSlotsForISODate(dateInput.value);
-      if (allowedSlots == null) {
+      const baseSlots = getAllowedAppointmentSlotsForISODate(dateInput.value);
+      if (baseSlots == null) {
         status.textContent = "Please choose a valid appointment date.";
         return;
       }
+      const availability = (await fetchAppointmentAvailabilityFromServer(dateInput.value)) || {
+        bookedTimes: [],
+        forceOpenTimes: [],
+      };
+      const allowedSlots = mergeSlotsWithForceOpen(baseSlots, availability.forceOpenTimes);
       if (
         !timeInput.value ||
         !allowedSlots.includes(timeInput.value) ||
+        availability.bookedTimes.includes(timeInput.value) ||
         !isQuarterHourTime(timeInput.value)
       ) {
         const dt = parseISODateLocal(dateInput.value);

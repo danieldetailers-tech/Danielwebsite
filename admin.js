@@ -63,24 +63,35 @@
       .replaceAll("'", "&#039;");
   }
 
+  function normalizeTimeHHMM(value) {
+    const s = String(value || "").trim();
+    const m = /^(\d{1,2}):(\d{2})/.exec(s);
+    if (!m) return "";
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) return "";
+    return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  }
+
+  function formatTime12Hour(hhmm) {
+    const [h, m] = String(hhmm || "").split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return String(hhmm || "");
+    const d = new Date(2000, 0, 1, h, m, 0, 0);
+    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", hour12: true });
+  }
+
+  function formatDateMDY(isoDate) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || "").trim());
+    if (!m) return String(isoDate || "");
+    return `${m[2]}-${m[3]}-${m[1]}`;
+  }
+
   function renderAppointments(items) {
     const list = $("#admin-appointments-list");
     list.innerHTML = "";
     if (!Array.isArray(items) || items.length === 0) {
       list.innerHTML = '<div class="review-card"><div class="review-text">No appointments for this date.</div></div>';
       return;
-    }
-    function formatTime12Hour(hhmm) {
-      const [h, m] = String(hhmm || "").split(":").map(Number);
-      if (!Number.isFinite(h) || !Number.isFinite(m)) return String(hhmm || "");
-      const d = new Date(2000, 0, 1, h, m, 0, 0);
-      return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", hour12: true });
-    }
-
-    function formatDateMDY(isoDate) {
-      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || "").trim());
-      if (!m) return String(isoDate || "");
-      return `${m[2]}-${m[3]}-${m[1]}`;
     }
 
     items
@@ -97,10 +108,10 @@
       .forEach((a) => {
         const firstName = String(a.clientFirstName || "").trim();
         const lastName = String(a.clientLastName || "").trim();
-      const customerName = [firstName, lastName].filter(Boolean).join(" ") || "N/A";
-      const card = document.createElement("div");
-      card.className = "review-card";
-      card.innerHTML = `
+        const customerName = [firstName, lastName].filter(Boolean).join(" ") || "N/A";
+        const card = document.createElement("div");
+        card.className = "review-card";
+        card.innerHTML = `
         <div class="review-meta">
           <div class="review-name">${formatTime12Hour(a.time)} - ${escapeHtml(customerName)}</div>
           <button class="btn admin-cancel-btn" type="button" data-id="${a.id}">Cancel</button>
@@ -110,7 +121,7 @@
           Phone: ${escapeHtml(a.clientPhone || "N/A")}
         </div>
       `;
-      list.appendChild(card);
+        list.appendChild(card);
       });
   }
 
@@ -122,14 +133,16 @@
       return;
     }
     items.forEach((o) => {
+      const time = normalizeTimeHHMM(o.time) || o.time;
       const card = document.createElement("div");
       card.className = "review-card";
       card.innerHTML = `
         <div class="review-meta">
-          <div class="review-name">${o.time}</div>
+          <div class="review-name">${formatTime12Hour(time)}</div>
           <div class="review-rating">${o.isAvailable ? "FORCED OPEN" : "BLOCKED"}</div>
+          <button class="btn admin-override-delete-btn" type="button" data-date="${escapeHtml(o.isoDate)}" data-time="${escapeHtml(time)}">Remove</button>
         </div>
-        <div class="review-text">Note: ${o.note || "n/a"}</div>
+        <div class="review-text">Note: ${escapeHtml(o.note || "n/a")}</div>
       `;
       list.appendChild(card);
     });
@@ -255,13 +268,17 @@
       const fd = new FormData(e.currentTarget);
       const payload = {
         date,
-        time: String(fd.get("time") || ""),
+        time: normalizeTimeHHMM(String(fd.get("time") || "")),
         firstName: String(fd.get("firstName") || ""),
         lastName: String(fd.get("lastName") || ""),
         phone: String(fd.get("phone") || ""),
         email: String(fd.get("email") || ""),
         notes: String(fd.get("notes") || ""),
       };
+      if (!payload.time) {
+        setStatus("Enter a valid time (HH:MM).");
+        return;
+      }
       setStatus("Adding appointment...");
       try {
         await apiFetch("/api/admin/appointments", { method: "POST", body: JSON.stringify(payload) });
@@ -284,10 +301,14 @@
       const mode = String(fd.get("mode") || "block");
       const payload = {
         date,
-        time: String(fd.get("time") || ""),
+        time: normalizeTimeHHMM(String(fd.get("time") || "")),
         isAvailable: mode === "open",
         note: String(fd.get("note") || ""),
       };
+      if (!payload.time) {
+        setStatus("Enter a valid time (HH:MM).");
+        return;
+      }
       setStatus("Saving slot override...");
       try {
         await apiFetch("/api/admin/availability", { method: "POST", body: JSON.stringify(payload) });
@@ -296,6 +317,26 @@
         setStatus("Slot override saved.");
       } catch (err) {
         setStatus(err.message || "Override failed.");
+      }
+    });
+
+    $("#admin-overrides-list").addEventListener("click", async (e) => {
+      const btn = e.target.closest(".admin-override-delete-btn");
+      if (!btn) return;
+      const date = btn.getAttribute("data-date");
+      const time = btn.getAttribute("data-time");
+      if (!date || !time) return;
+      if (!window.confirm(`Remove override for ${time} on ${date}?`)) return;
+      setStatus("Removing override...");
+      try {
+        await apiFetch(
+          `/api/admin/availability?date=${encodeURIComponent(date)}&time=${encodeURIComponent(time)}`,
+          { method: "DELETE" },
+        );
+        await loadSchedule();
+        setStatus("Override removed.");
+      } catch (err) {
+        setStatus(err.message || "Remove override failed.");
       }
     });
 

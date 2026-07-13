@@ -38,12 +38,38 @@ function isIsoDate(iso) {
 }
 
 function isTimeHHMM(t) {
-  return /^\d{2}:\d{2}$/.test(String(t ?? "").trim());
+  return normalizeTimeHHMM(t) !== null;
+}
+
+function normalizeTimeHHMM(t) {
+  const s = String(t ?? "").trim();
+  const m = /^(\d{1,2}):(\d{2})/.exec(s);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 
 function isUniqueConstraintError(err) {
   const msg = String(err?.message || "");
   return msg.toLowerCase().includes("unique constraint failed");
+}
+
+async function getForceOpenTimes(env, isoDate) {
+  try {
+    const { results } = await env.SCHEDULING.prepare(
+      `SELECT time FROM appointment_availability_overrides
+       WHERE isoDate = ? AND isAvailable = 1
+       ORDER BY time ASC`,
+    )
+      .bind(isoDate)
+      .all();
+    return (results || []).map((r) => normalizeTimeHHMM(r.time)).filter(Boolean);
+  } catch (err) {
+    if (String(err?.message || "").toLowerCase().includes("no such table")) return [];
+    throw err;
+  }
 }
 
 async function getBookedTimesWithOverrides(env, isoDate) {
@@ -61,11 +87,11 @@ async function getBookedTimesWithOverrides(env, isoDate) {
     )
       .bind(isoDate, isoDate, isoDate)
       .all();
-    return (results || []).map((r) => r.time).filter(Boolean);
+    return (results || []).map((r) => normalizeTimeHHMM(r.time)).filter(Boolean);
   } catch (err) {
     if (String(err?.message || "").toLowerCase().includes("no such table")) {
       const { results } = await basicQuery.all();
-      return (results || []).map((r) => r.time).filter(Boolean);
+      return (results || []).map((r) => normalizeTimeHHMM(r.time)).filter(Boolean);
     }
     throw err;
   }
@@ -312,7 +338,8 @@ async function handleBooked(req, env) {
   }
 
   const bookedTimes = await getBookedTimesWithOverrides(env, isoDate);
-  return json({ ok: true, date: isoDate, bookedTimes }, { status: 200 });
+  const forceOpenTimes = await getForceOpenTimes(env, isoDate);
+  return json({ ok: true, date: isoDate, bookedTimes, forceOpenTimes }, { status: 200 });
 }
 
 async function handleReserve(req, env) {
@@ -321,9 +348,14 @@ async function handleReserve(req, env) {
 
   const body = await req.json().catch(() => null);
   const isoDate = String(body?.date || "").trim();
-  const time = String(body?.time || "").trim();
-  if (!isIsoDate(isoDate) || !isTimeHHMM(time)) {
+  const time = normalizeTimeHHMM(body?.time);
+  if (!isIsoDate(isoDate) || !time) {
     return json({ ok: false, error: "Invalid reservation payload." }, { status: 400 });
+  }
+
+  const unavailableTimes = await getBookedTimesWithOverrides(env, isoDate);
+  if (unavailableTimes.includes(time)) {
+    return json({ ok: false, error: "That time slot is no longer available. Please pick another time." }, { status: 409 });
   }
 
   const createdAt = new Date().toISOString();
@@ -444,8 +476,8 @@ async function handleAdminAppointments(req, env) {
   if (req.method === "POST") {
     const body = await req.json().catch(() => null);
     const isoDate = String(body?.date || "").trim();
-    const time = String(body?.time || "").trim();
-    if (!isIsoDate(isoDate) || !isTimeHHMM(time)) {
+    const time = normalizeTimeHHMM(body?.time);
+    if (!isIsoDate(isoDate) || !time) {
       return json({ ok: false, error: "Invalid appointment payload." }, { status: 400 });
     }
 
@@ -500,10 +532,10 @@ async function handleAdminAvailability(req, env) {
 
   const body = await req.json().catch(() => null);
   const isoDate = String(body?.date || "").trim();
-  const time = String(body?.time || "").trim();
+  const time = normalizeTimeHHMM(body?.time);
   const isAvailable = body?.isAvailable === true || body?.isAvailable === 1;
   const note = clampStr(body?.note, 200) || null;
-  if (!isIsoDate(isoDate) || !isTimeHHMM(time)) {
+  if (!isIsoDate(isoDate) || !time) {
     return json({ ok: false, error: "Invalid availability payload." }, { status: 400 });
   }
 
@@ -520,6 +552,31 @@ async function handleAdminAvailability(req, env) {
     .run();
 
   return json({ ok: true, override: { isoDate, time, isAvailable, note, createdAt } }, { status: 200 });
+}
+
+async function handleAdminDeleteAvailability(req, env) {
+  const auth = await requireAdmin(req, env);
+  if (!auth.ok) return auth.response;
+  if (!env.SCHEDULING) return json({ ok: false, error: "SCHEDULING binding is not configured." }, { status: 500 });
+  if (req.method !== "DELETE") return json({ ok: false, error: "Method not allowed." }, { status: 405 });
+
+  const url = new URL(req.url);
+  const isoDate = String(url.searchParams.get("date") || "").trim();
+  const time = normalizeTimeHHMM(url.searchParams.get("time"));
+  if (!isIsoDate(isoDate) || !time) {
+    return json({ ok: false, error: "Missing or invalid date/time." }, { status: 400 });
+  }
+
+  const info = await env.SCHEDULING.prepare(
+    `DELETE FROM appointment_availability_overrides WHERE isoDate = ? AND time = ?`,
+  )
+    .bind(isoDate, time)
+    .run();
+
+  if (!Number(info?.meta?.changes || 0)) {
+    return json({ ok: false, error: "Override not found." }, { status: 404 });
+  }
+  return json({ ok: true, deleted: { isoDate, time } }, { status: 200 });
 }
 
 async function handleAdminDeleteReview(req, env, id) {
@@ -559,7 +616,10 @@ export default {
       else if (path === "/api/admin/login") res = await handleAdminLogin(req, env);
       else if (path === "/api/admin/appointments") res = await handleAdminAppointments(req, env);
       else if (cancelMatch) res = await handleAdminCancel(req, env, cancelMatch[1]);
-      else if (path === "/api/admin/availability") res = await handleAdminAvailability(req, env);
+      else if (path === "/api/admin/availability") {
+        if (req.method === "DELETE") res = await handleAdminDeleteAvailability(req, env);
+        else res = await handleAdminAvailability(req, env);
+      }
       else if (deleteReviewMatch) res = await handleAdminDeleteReview(req, env, deleteReviewMatch[1]);
       else res = json({ ok: false, error: "Not found." }, { status: 404 });
 
