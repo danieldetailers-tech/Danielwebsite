@@ -51,6 +51,51 @@ function normalizeTimeHHMM(t) {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 
+const MIN_BOOKING_LEAD_MS = 24 * 60 * 60 * 1000;
+
+function getBusinessTimeZone(env) {
+  return assertEnvString(env, "GOOGLE_CALENDAR_TIME_ZONE") || "America/Los_Angeles";
+}
+
+function zonedLocalToUtcMs(isoDate, hhmm, timeZone) {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const [h, min] = hhmm.split(":").map(Number);
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const targetUtc = Date.UTC(y, m - 1, d, h, min, 0);
+  const readZonedUtc = (utcMs) => {
+    const parts = Object.fromEntries(
+      formatter.formatToParts(new Date(utcMs)).filter((p) => p.type !== "literal").map((p) => [p.type, p.value]),
+    );
+    return Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour),
+      Number(parts.minute),
+    );
+  };
+  let utcMs = targetUtc;
+  for (let i = 0; i < 4; i += 1) {
+    const diff = targetUtc - readZonedUtc(utcMs);
+    if (diff === 0) break;
+    utcMs += diff;
+  }
+  return utcMs;
+}
+
+function isAppointmentWithinBookingLead(env, isoDate, time, nowMs = Date.now()) {
+  const apptMs = zonedLocalToUtcMs(isoDate, time, getBusinessTimeZone(env));
+  return apptMs - nowMs >= MIN_BOOKING_LEAD_MS;
+}
+
 function isUniqueConstraintError(err) {
   const msg = String(err?.message || "");
   return msg.toLowerCase().includes("unique constraint failed");
@@ -356,6 +401,13 @@ async function handleReserve(req, env) {
   const unavailableTimes = await getBookedTimesWithOverrides(env, isoDate);
   if (unavailableTimes.includes(time)) {
     return json({ ok: false, error: "That time slot is no longer available. Please pick another time." }, { status: 409 });
+  }
+
+  if (!isAppointmentWithinBookingLead(env, isoDate, time)) {
+    return json(
+      { ok: false, error: "Appointments must be booked at least 24 hours in advance. Please choose a later time." },
+      { status: 400 },
+    );
   }
 
   const createdAt = new Date().toISOString();

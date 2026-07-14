@@ -6,6 +6,9 @@
     "2026-07-29",
   ]);
 
+  const MIN_BOOKING_LEAD_HOURS = 24;
+  const MIN_BOOKING_LEAD_MS = MIN_BOOKING_LEAD_HOURS * 60 * 60 * 1000;
+
   const WEEKDAY_TIME = { min: "13:00", max: "20:00" };
   const WEEKEND_TIME = { min: "10:00", max: "18:00" };
 
@@ -81,6 +84,29 @@
     return [...merged].sort();
   }
 
+  function appointmentLocalDate(iso, hhmm) {
+    const dt = parseISODateLocal(iso);
+    if (!dt || Number.isNaN(dt.getTime())) return null;
+    const [h, m] = String(hhmm || "").split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    dt.setHours(h, m, 0, 0);
+    return dt;
+  }
+
+  function isSlotBookableWithLeadTime(iso, hhmm, now = new Date(), leadMs = MIN_BOOKING_LEAD_MS) {
+    const appt = appointmentLocalDate(iso, hhmm);
+    if (!appt) return false;
+    return appt.getTime() >= now.getTime() + leadMs;
+  }
+
+  function filterSlotsByBookingLeadTime(iso, slots, now = new Date(), leadMs = MIN_BOOKING_LEAD_MS) {
+    return (slots || []).filter((t) => isSlotBookableWithLeadTime(iso, t, now, leadMs));
+  }
+
+  function hasBookableSlotsAfterLeadTime(iso, slots, now = new Date(), leadMs = MIN_BOOKING_LEAD_MS) {
+    return filterSlotsByBookingLeadTime(iso, slots, now, leadMs).length > 0;
+  }
+
   function getCustomerVisibleSlots(iso, scheduleData) {
     const base = getAllowedAppointmentSlotsForISODate(iso);
     if (base == null) return [];
@@ -96,10 +122,14 @@
   }
 
   window.DDScheduling = {
+    MIN_BOOKING_LEAD_HOURS,
     isAppointmentDateBlocked,
     getAllowedAppointmentSlotsForISODate,
     formatTimeSlotLabel,
     mergeSlotsWithForceOpen,
+    isSlotBookableWithLeadTime,
+    filterSlotsByBookingLeadTime,
+    hasBookableSlotsAfterLeadTime,
     getCustomerVisibleSlots,
   };
 })();

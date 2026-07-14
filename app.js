@@ -7,6 +7,9 @@
     getAllowedAppointmentSlotsForISODate,
     formatTimeSlotLabel,
     mergeSlotsWithForceOpen,
+    isSlotBookableWithLeadTime,
+    hasBookableSlotsAfterLeadTime,
+    MIN_BOOKING_LEAD_HOURS,
   } = window.DDScheduling;
 
 function setActiveTab(tabName) {
@@ -168,6 +171,10 @@ function nextAvailableAppointmentStartOnOrAfter(iso) {
 
 function collegeAvailabilityMessage() {
   return "Appointments are available Wednesday–Saturday.";
+}
+
+function bookingLeadTimeMessage() {
+  return `Appointments must be booked at least ${MIN_BOOKING_LEAD_HOURS} hours in advance.`;
 }
 
 function confirmationTextPopupMessage() {
@@ -529,20 +536,24 @@ async function syncAppointmentTimeWindow() {
   ph.textContent = "Select a time";
   ph.disabled = true;
   timeInput.appendChild(ph);
+  let bookableCount = 0;
   for (const t of effectiveSlots) {
     if (serverBooked.has(t)) continue;
     if (isSlotBlockedByExistingAppointments(iso, t)) continue;
+    if (!isSlotBookableWithLeadTime(iso, t)) continue;
     const opt = document.createElement("option");
     opt.value = t;
     opt.textContent = formatTimeSlotLabel(t);
     timeInput.appendChild(opt);
+    bookableCount += 1;
   }
-  timeInput.disabled = effectiveSlots.length === 0;
+  timeInput.disabled = bookableCount === 0;
   if (
     prev &&
     effectiveSlots.includes(prev) &&
     !serverBooked.has(prev) &&
-    !isSlotBlockedByExistingAppointments(iso, prev)
+    !isSlotBlockedByExistingAppointments(iso, prev) &&
+    isSlotBookableWithLeadTime(iso, prev)
   ) {
     timeInput.value = prev;
   }
@@ -552,7 +563,9 @@ async function syncAppointmentTimeWindow() {
   const dow = dt ? dt.getDay() : null;
   const weekend = dow != null && [0, 6].includes(dow);
   if (hint) {
-    if (dow === 1 || dow === 2) hint.textContent = "No appointments available Monday–Tuesday.";
+    if (bookableCount === 0 && effectiveSlots.length > 0) {
+      hint.textContent = bookingLeadTimeMessage();
+    } else if (dow === 1 || dow === 2) hint.textContent = "No appointments available Monday–Tuesday.";
     else if (dow === 3) hint.textContent = "Wednesday: 6:00 PM only.";
     else if (dow === 4) hint.textContent = "Thursday: 8:00 AM or 1:00 PM.";
     else if (dow === 5) hint.textContent = "Friday: 8:00 AM or 1:00 PM.";
@@ -597,7 +610,8 @@ function initAppointmentDatePicker() {
         if (!isISODateWithinAnyWindow(iso)) return true;
         if (isAppointmentDateBlocked(iso)) return true;
         const slots = getAllowedAppointmentSlotsForISODate(iso);
-        return Array.isArray(slots) && slots.length === 0;
+        if (!Array.isArray(slots) || slots.length === 0) return true;
+        return !hasBookableSlotsAfterLeadTime(iso, slots);
       },
     ],
     onChange: () => {
@@ -774,8 +788,14 @@ function wireSchedulingForm() {
         !timeInput.value ||
         !allowedSlots.includes(timeInput.value) ||
         availability.bookedTimes.includes(timeInput.value) ||
-        !isQuarterHourTime(timeInput.value)
+        !isQuarterHourTime(timeInput.value) ||
+        !isSlotBookableWithLeadTime(dateInput.value, timeInput.value)
       ) {
+        if (!isSlotBookableWithLeadTime(dateInput.value, timeInput.value) && timeInput.value) {
+          status.textContent = bookingLeadTimeMessage();
+          timeInput.focus();
+          return;
+        }
         const dt = parseISODateLocal(dateInput.value);
         const dow = dt ? dt.getDay() : null;
         if (dow === 1 || dow === 2) status.textContent = "No appointments are available on Monday or Tuesday.";
